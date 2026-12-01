@@ -555,9 +555,10 @@ export const TopicDetailPanel: React.FC<TopicDetailPanelProps> = ({
       };
 
       const created = await bcfService.createTopic(projectId, payload);
+      let createdVp: BcfViewpoint | null = null;
       if (initialVpPayload) {
         try {
-          await bcfService.createViewpoint(
+          createdVp = await bcfService.createViewpoint(
             projectId,
             created.guid,
             initialVpPayload,
@@ -572,10 +573,31 @@ export const TopicDetailPanel: React.FC<TopicDetailPanelProps> = ({
           );
         }
       }
-      return created;
+      const enrichedCreated: BcfTopic = {
+        ...created,
+        viewpoints: createdVp ? [createdVp] : created.viewpoints ?? [],
+        viewpoints_count: createdVp ? 1 : created.viewpoints_count ?? 0,
+        default_viewpoint_guid:
+          createdVp?.guid ?? created.default_viewpoint_guid ?? null,
+        comments: created.comments ?? [],
+        comments_count: created.comments_count ?? 0,
+      };
+      return enrichedCreated;
     },
     onSuccess: (created) => {
-      invalidateTopicData(created.guid);
+      queryClient.setQueryData<BcfTopic[]>(
+        ['bcf-topics', projectId],
+        (prev) =>
+          prev
+            ? [created, ...prev.filter((t) => t.guid !== created.guid)]
+            : [created],
+      );
+      queryClient.setQueryData<BcfTopic>(
+        ['bcf-topic', projectId, created.guid],
+        created,
+      );
+      queryClient.invalidateQueries({ queryKey: ['bcf-topics-pins', projectId] });
+      queryClient.invalidateQueries({ queryKey: ['bcf-stats', projectId] });
       onTopicCreated(created);
     },
     onError: (err) => {
@@ -600,10 +622,23 @@ export const TopicDetailPanel: React.FC<TopicDetailPanelProps> = ({
       };
       return bcfService.putTopic(projectId, topicGuid, payload);
     },
-    onSuccess: () => {
+    onSuccess: (updated) => {
       setErrorMsg(null);
       setIsEditingMetadata(false);
-      invalidateTopicData();
+      queryClient.setQueryData<BcfTopic[]>(['bcf-topics', projectId], (prev) =>
+        prev
+          ? prev.map((t) =>
+              t.guid === topicGuid ? { ...t, ...updated } : t,
+            )
+          : prev,
+      );
+      if (topicGuid) {
+        queryClient.setQueryData<BcfTopic>(
+          ['bcf-topic', projectId, topicGuid],
+          (prev) => (prev ? { ...prev, ...updated } : updated),
+        );
+      }
+      queryClient.invalidateQueries({ queryKey: ['bcf-topics-pins', projectId] });
     },
     onError: (err) => setErrorMsg(getApiErrorMessage(err)),
   });
@@ -664,7 +699,16 @@ export const TopicDetailPanel: React.FC<TopicDetailPanelProps> = ({
   const deleteTopicMutation = useMutation({
     mutationFn: () => bcfService.deleteTopic(projectId, topicGuid!),
     onSuccess: () => {
-      invalidateTopicData();
+      queryClient.setQueryData<BcfTopic[]>(['bcf-topics', projectId], (prev) =>
+        prev ? prev.filter((t) => t.guid !== topicGuid) : prev,
+      );
+      if (topicGuid) {
+        queryClient.removeQueries({
+          queryKey: ['bcf-topic', projectId, topicGuid],
+        });
+      }
+      queryClient.invalidateQueries({ queryKey: ['bcf-topics-pins', projectId] });
+      queryClient.invalidateQueries({ queryKey: ['bcf-stats', projectId] });
       onTopicDeleted();
     },
     onError: (err) => setErrorMsg(getApiErrorMessage(err)),
