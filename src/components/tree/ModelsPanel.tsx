@@ -608,6 +608,40 @@ export const ModelsPanel: React.FC = () => {
         (!loaded.projectId || loaded.projectId === projectId),
     );
   });
+  const loadedProjectModels = projectModels
+    .map((m) => {
+      const targetId = m.ifcFileId || m.modelName;
+      return loadedModels.find(
+        (loaded) =>
+          loaded.id === targetId &&
+          (!loaded.projectId || loaded.projectId === projectId),
+      );
+    })
+    .filter((m): m is LoadedModel => Boolean(m));
+
+  const handleUnloadAllModels = async () => {
+    if (!isEngineReady || loadedProjectModels.length === 0) return;
+
+    const targets = [...loadedProjectModels];
+    setActionError(null);
+    setBatchProgress({ current: 0, total: targets.length });
+
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        setBatchProgress({ current: i + 1, total: targets.length });
+        await removeModel(targets[i].id);
+      }
+      lastClickedModelIdRef.current = null;
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : 'Error al descargar los modelos del visor 3D',
+      );
+    } finally {
+      setBatchProgress(null);
+    }
+  };
 
   const handleLoadAllModels = async () => {
     if (!projectId || !isEngineReady || pendingReadyModels.length === 0) return;
@@ -700,68 +734,110 @@ export const ModelsPanel: React.FC = () => {
         </p>
       ) : (
         <div className="space-y-1.5">
-          <button
-            type="button"
-            disabled={
-              !isEngineReady ||
-              batchProgress !== null ||
-              loadingModelKey !== null ||
-              pendingReadyModels.length === 0
-            }
-            onClick={() => void handleLoadAllModels()}
-            className="w-full rounded border border-pavasal-500/70 bg-pavasal-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-pavasal-400 hover:bg-pavasal-500 hover:text-asphalt-950 disabled:border-asphalt-700 disabled:bg-asphalt-900/60 disabled:text-asphalt-400 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5"
-            title={
-              readyModels.length === 0
-                ? 'No hay modelos .frag convertidos listos para cargar'
-                : pendingReadyModels.length === 0
-                  ? 'Todos los modelos listos ya están cargados en escena'
-                  : 'Cargar todos los modelos disponibles en el visor 3D'
-            }
-          >
-            {batchProgress ? (
-              <>
-                <svg
-                  className="w-3.5 h-3.5 animate-spin shrink-0"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M13.5 8a5.5 5.5 0 11-1.6-3.9"
-                    strokeLinecap="round"
-                  />
-                </svg>
-                Cargando {batchProgress.current}/{batchProgress.total}...
-              </>
-            ) : (
-              <>
-                <svg
-                  className="w-3.5 h-3.5 shrink-0"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.4"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M8 2.5L13 5.2v5.6L8 13.5 3 10.8V5.2L8 2.5Z"
-                    strokeLinejoin="round"
-                  />
-                  <path
-                    d="M3 5.2L8 8l5-2.8M8 8v5.5"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-                {readyModels.length === 0
-                  ? 'Sin .frag listos para cargar'
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              disabled={
+                !isEngineReady ||
+                batchProgress !== null ||
+                loadingModelKey !== null ||
+                pendingReadyModels.length === 0
+              }
+              onClick={() => void handleLoadAllModels()}
+              className="w-full rounded border border-pavasal-500/70 bg-pavasal-500/15 px-2 py-1.5 text-[11px] font-semibold text-pavasal-400 hover:bg-pavasal-500 hover:text-asphalt-950 disabled:border-asphalt-700 disabled:bg-asphalt-900/60 disabled:text-asphalt-400 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1 truncate"
+              title={
+                readyModels.length === 0
+                  ? 'No hay modelos .frag convertidos listos para cargar'
                   : pendingReadyModels.length === 0
-                    ? 'Todos los modelos cargados'
-                    : `Cargar todos (${pendingReadyModels.length})`}
-              </>
-            )}
-          </button>
+                    ? 'Todos los modelos listos ya están cargados en escena'
+                    : 'Cargar todos los modelos disponibles en el visor 3D'
+              }
+            >
+              {batchProgress ? (
+                <>
+                  <svg
+                    className="w-3.5 h-3.5 animate-spin shrink-0"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M13.5 8a5.5 5.5 0 11-1.6-3.9"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  <span className="truncate">
+                    {batchProgress.current}/{batchProgress.total}...
+                  </span>
+                </>
+              ) : (
+                <>
+                  <svg
+                    className="w-3.5 h-3.5 shrink-0"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M8 2.5L13 5.2v5.6L8 13.5 3 10.8V5.2L8 2.5Z"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d="M3 5.2L8 8l5-2.8M8 8v5.5"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                  <span className="truncate">
+                    {readyModels.length === 0
+                      ? 'Sin .frag'
+                      : pendingReadyModels.length === 0
+                        ? 'Todos cargados'
+                        : `Cargar todos (${pendingReadyModels.length})`}
+                  </span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={
+                !isEngineReady ||
+                batchProgress !== null ||
+                loadingModelKey !== null ||
+                loadedProjectModels.length === 0
+              }
+              onClick={() => void handleUnloadAllModels()}
+              className="w-full rounded border border-red-500/50 bg-red-950/30 px-2 py-1.5 text-[11px] font-semibold text-red-300 hover:bg-red-500/25 hover:border-red-400 hover:text-red-200 disabled:border-asphalt-700 disabled:bg-asphalt-900/60 disabled:text-asphalt-500 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1 truncate"
+              title={
+                loadedProjectModels.length === 0
+                  ? 'No hay modelos cargados en escena'
+                  : 'Descargar todos los modelos del visor 3D'
+              }
+            >
+              <svg
+                className="w-3.5 h-3.5 shrink-0"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                aria-hidden="true"
+              >
+                <path
+                  d="M4 4l8 8M12 4l-8 8"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <span className="truncate">
+                {loadedProjectModels.length > 0
+                  ? `Descargar todos (${loadedProjectModels.length})`
+                  : 'Descargar todos'}
+              </span>
+            </button>
+          </div>
 
           <div className="space-y-1">
             {projectModels.map((model) => {
