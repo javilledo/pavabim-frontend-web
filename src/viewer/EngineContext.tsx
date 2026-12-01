@@ -1024,6 +1024,7 @@ export const EngineProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         const renderer2D = new OBCF.RendererWith2D(components, container, {
           preserveDrawingBuffer: true,
           antialias: true,
+          logarithmicDepthBuffer: true,
         });
         renderer2D.three2D.domElement.style.zIndex = '5';
         world.renderer = renderer2D;

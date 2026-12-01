@@ -84,6 +84,7 @@ export const ModelsPanel: React.FC = () => {
   const [contextMenu, setContextMenu] = useState<ModelContextMenuState | null>(
     null,
   );
+  const [selectedCardIds, setSelectedCardIds] = useState<string[]>([]);
   const lastClickedModelIdRef = useRef<string | null>(null);
 
   const visibleModelIdsKey = useMemo(
@@ -270,34 +271,31 @@ export const ModelsPanel: React.FC = () => {
     const ordered: string[] = [];
     if (user && currentProject) {
       for (const model of projectModels) {
-        const targetId = model.ifcFileId || model.modelName;
-        const loadedModel = loadedModels.find(
-          (m) =>
-            m.id === targetId && (!m.projectId || m.projectId === projectId),
-        );
-        if (loadedModel?.visible) {
-          ordered.push(loadedModel.id);
-        }
+        ordered.push(model.ifcFileId || model.modelName);
       }
     }
     for (const localModel of localLoadedModels) {
-      if (localModel.visible) {
-        ordered.push(localModel.id);
-      }
+      ordered.push(localModel.id);
     }
     return ordered;
-  }, [
-    currentProject,
-    loadedModels,
-    localLoadedModels,
-    projectId,
-    projectModels,
-    user,
-  ]);
+  }, [currentProject, localLoadedModels, projectModels, user]);
+
+  const isCardLoadedAndVisible = useCallback(
+    (cardId: string) =>
+      loadedModels.some(
+        (m) =>
+          m.id === cardId &&
+          m.visible &&
+          (!m.projectId || m.projectId === projectId),
+      ),
+    [loadedModels, projectId],
+  );
 
   const handleModelCardClick = useCallback(
     async (e: React.MouseEvent, modelId: string) => {
       const isAdditive = e.ctrlKey || e.metaKey;
+      let nextSelectedCards: string[] = [];
+
       if (e.shiftKey && lastClickedModelIdRef.current) {
         const anchorIdx = selectableModelIdsInOrder.indexOf(
           lastClickedModelIdRef.current,
@@ -307,31 +305,61 @@ export const ModelsPanel: React.FC = () => {
           const start = Math.min(anchorIdx, targetIdx);
           const end = Math.max(anchorIdx, targetIdx);
           const rangeIds = selectableModelIdsInOrder.slice(start, end + 1);
-          const entries = await Promise.all(
-            rangeIds.map(async (id) => [id, await getModelElementIds(id)] as const),
-          );
-          const nextMap: Record<string, number[]> = isAdditive
-            ? { ...useViewerStore.getState().selectedElementsMap }
-            : {};
-          for (const [id, ids] of entries) {
-            if (ids.length > 0) {
-              nextMap[id] = ids;
-            }
+          if (isAdditive) {
+            const merged = new Set(selectedCardIds);
+            for (const id of rangeIds) merged.add(id);
+            nextSelectedCards = Array.from(merged);
+          } else {
+            nextSelectedCards = rangeIds;
           }
-          await focusSelectionMap(nextMap, false);
-          return;
+        }
+      } else {
+        lastClickedModelIdRef.current = modelId;
+        if (isAdditive) {
+          nextSelectedCards = selectedCardIds.includes(modelId)
+            ? selectedCardIds.filter((id) => id !== modelId)
+            : [...selectedCardIds, modelId];
+        } else {
+          nextSelectedCards = [modelId];
         }
       }
 
-      lastClickedModelIdRef.current = modelId;
-      await selectModelElements(modelId, isAdditive);
+      setSelectedCardIds(nextSelectedCards);
+
+      const visibleSelectedIds = nextSelectedCards.filter(isCardLoadedAndVisible);
+      if (visibleSelectedIds.length === 0) {
+        await focusSelectionMap({}, false);
+        return;
+      }
+
+      const entries = await Promise.all(
+        visibleSelectedIds.map(
+          async (id) => [id, await getModelElementIds(id)] as const,
+        ),
+      );
+      const nextMap: Record<string, number[]> = {};
+      for (const [id, ids] of entries) {
+        if (ids.length > 0) {
+          nextMap[id] = ids;
+        }
+      }
+      await focusSelectionMap(nextMap, false);
     },
     [
       focusSelectionMap,
       getModelElementIds,
-      selectModelElements,
+      isCardLoadedAndVisible,
       selectableModelIdsInOrder,
+      selectedCardIds,
     ],
+  );
+
+  const getBatchTargetIds = useCallback(
+    (cardId: string) =>
+      selectedCardIds.length > 1 && selectedCardIds.includes(cardId)
+        ? selectedCardIds
+        : [cardId],
+    [selectedCardIds],
   );
 
   const renderLocalModelCard = (localModel: LoadedModel) => {
@@ -345,17 +373,14 @@ export const ModelsPanel: React.FC = () => {
         : selectedCount > 0);
     const isPartiallySelected =
       canSelect && !isFullySelected && selectedCount > 0;
+    const isCardSelected = selectedCardIds.includes(localModel.id);
 
     return (
       <div
         key={localModel.id}
-        role={canSelect ? 'button' : undefined}
-        tabIndex={canSelect ? 0 : undefined}
-        onClick={
-          canSelect
-            ? (e) => void handleModelCardClick(e, localModel.id)
-            : undefined
-        }
+        role="button"
+        tabIndex={0}
+        onClick={(e) => void handleModelCardClick(e, localModel.id)}
         onContextMenu={
           canSelect
             ? (e) => openModelContextMenu(e, localModel.id, localModel.name)
@@ -377,11 +402,11 @@ export const ModelsPanel: React.FC = () => {
         title={
           canSelect
             ? `Clic para seleccionar todos los elementos del modelo${totalElements > 0 ? ` (${totalElements})` : ''} · Shift + clic para rango · Ctrl + clic para sumar/alternar · Clic derecho para Zoom`
-            : undefined
+            : 'Clic para seleccionar · Shift + clic para rango · Ctrl + clic para sumar/alternar'
         }
         className={getModelCardClassName(
-          canSelect,
-          isFullySelected,
+          true,
+          isFullySelected || isCardSelected,
           isPartiallySelected,
         )}
       >
@@ -437,7 +462,12 @@ export const ModelsPanel: React.FC = () => {
               disabled={!isEngineReady}
               onClick={(e) => {
                 e.stopPropagation();
-                toggleModelVisibility(localModel.id, !localModel.visible);
+                const nextVisible = !localModel.visible;
+                for (const id of getBatchTargetIds(localModel.id)) {
+                  if (loadedModels.some((m) => m.id === id)) {
+                    toggleModelVisibility(id, nextVisible);
+                  }
+                }
               }}
               aria-label={
                 localModel.visible
@@ -491,7 +521,13 @@ export const ModelsPanel: React.FC = () => {
               disabled={!isEngineReady}
               onClick={(e) => {
                 e.stopPropagation();
-                void removeModel(localModel.id);
+                void (async () => {
+                  for (const id of getBatchTargetIds(localModel.id)) {
+                    if (loadedModels.some((m) => m.id === id)) {
+                      await removeModel(id);
+                    }
+                  }
+                })();
               }}
               aria-label={`Descargar ${localModel.name} del visor 3D`}
               title="Descargar del visor 3D"
@@ -904,17 +940,14 @@ export const ModelsPanel: React.FC = () => {
                 : selectedCount > 0);
             const isPartiallySelected =
               canSelectModel && !isFullySelected && selectedCount > 0;
+            const isCardSelected = selectedCardIds.includes(targetId);
 
             return (
               <div
                 key={targetId}
-                role={canSelectModel ? 'button' : undefined}
-                tabIndex={canSelectModel ? 0 : undefined}
-                onClick={
-                  canSelectModel && loadedModel
-                    ? (e) => void handleModelCardClick(e, loadedModel.id)
-                    : undefined
-                }
+                role="button"
+                tabIndex={0}
+                onClick={(e) => void handleModelCardClick(e, targetId)}
                 onContextMenu={
                   canSelectModel && loadedModel
                     ? (e) =>
@@ -936,12 +969,12 @@ export const ModelsPanel: React.FC = () => {
                 }
                 title={
                   canSelectModel
-                    ? `Clic para seleccionar todos los elementos del modelo${totalElements > 0 ? ` (${totalElements})` : ''} · Ctrl + clic para sumar/alternar · Clic derecho para Zoom`
-                    : undefined
+                    ? `Clic para seleccionar todos los elementos del modelo${totalElements > 0 ? ` (${totalElements})` : ''} · Shift + clic para rango · Ctrl + clic para sumar/alternar · Clic derecho para Zoom`
+                    : 'Clic para seleccionar · Shift + clic para rango · Ctrl + clic para sumar/alternar'
                 }
                 className={`${getModelCardClassName(
-                  canSelectModel,
-                  isFullySelected,
+                  true,
+                  isFullySelected || isCardSelected,
                   isPartiallySelected,
                 )} space-y-1`}
               >
@@ -992,8 +1025,18 @@ export const ModelsPanel: React.FC = () => {
                       disabled={!loadedModel}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (loadedModel) {
-                          toggleModelVisibility(loadedModel.id, !isVisible);
+                        if (!loadedModel) return;
+                        const nextVisible = !isVisible;
+                        for (const id of getBatchTargetIds(targetId)) {
+                          if (
+                            loadedModels.some(
+                              (m) =>
+                                m.id === id &&
+                                (!m.projectId || m.projectId === projectId),
+                            )
+                          ) {
+                            toggleModelVisibility(id, nextVisible);
+                          }
                         }
                       }}
                       aria-label={
@@ -1058,10 +1101,16 @@ export const ModelsPanel: React.FC = () => {
                         disabled={!canConvert}
                         onClick={(e) => {
                           e.stopPropagation();
-                          convertMutation.mutate({
-                            modelName: model.modelName,
-                            force: model.status === 'READY' || isOutdated,
-                          });
+                          const targetIds = new Set(getBatchTargetIds(targetId));
+                          for (const m of projectModels) {
+                            const mId = m.ifcFileId || m.modelName;
+                            if (targetIds.has(mId) && m.status !== 'PROCESSING') {
+                              convertMutation.mutate({
+                                modelName: m.modelName,
+                                force: m.status === 'READY' || isModelOutdated(m),
+                              });
+                            }
+                          }
                         }}
                         aria-label={
                           model.status === 'READY'
@@ -1122,10 +1171,63 @@ export const ModelsPanel: React.FC = () => {
                       disabled={!canLoadOrUnload}
                       onClick={(e) => {
                         e.stopPropagation();
+                        const targetIds = getBatchTargetIds(targetId);
                         if (loadedModel) {
-                          void removeModel(loadedModel.id);
+                          void (async () => {
+                            for (const id of targetIds) {
+                              if (
+                                loadedModels.some(
+                                  (m) =>
+                                    m.id === id &&
+                                    (!m.projectId || m.projectId === projectId),
+                                )
+                              ) {
+                                await removeModel(id);
+                              }
+                            }
+                          })();
                         } else {
-                          void handleLoadRemoteModel(model);
+                          const toLoad = projectModels.filter((m) => {
+                            const mId = m.ifcFileId || m.modelName;
+                            const alreadyLoaded = loadedModels.some(
+                              (lm) =>
+                                lm.id === mId &&
+                                (!lm.projectId || lm.projectId === projectId),
+                            );
+                            return (
+                              targetIds.includes(mId) &&
+                              m.status === 'READY' &&
+                              !alreadyLoaded
+                            );
+                          });
+                          if (toLoad.length <= 1) {
+                            if (toLoad[0]) void handleLoadRemoteModel(toLoad[0]);
+                          } else {
+                            void (async () => {
+                              setActionError(null);
+                              setBatchProgress({ current: 0, total: toLoad.length });
+                              let loadedCount = 0;
+                              try {
+                                for (let i = 0; i < toLoad.length; i++) {
+                                  setBatchProgress({
+                                    current: i + 1,
+                                    total: toLoad.length,
+                                  });
+                                  try {
+                                    await loadRemoteModel(toLoad[i]);
+                                    loadedCount++;
+                                  } catch {
+                                    // Continue loading remaining selected models
+                                  }
+                                }
+                                if (loadedCount > 0) {
+                                  await fitCameraToModels();
+                                }
+                              } finally {
+                                setBatchProgress(null);
+                              }
+                            })();
+                          }
                         }
                       }}
                       aria-label={
