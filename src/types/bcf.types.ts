@@ -253,7 +253,7 @@ export interface BcfTopic {
 }
 
 export type BcfArchiveVersion = '3.0' | '2.1' | '2.0';
-export type BcfImportConflictMode = 'skip' | 'duplicate';
+export type BcfImportConflictMode = 'skip' | 'duplicate' | 'merge';
 
 export interface ImportBcfResponse {
   success: boolean;

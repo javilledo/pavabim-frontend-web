@@ -478,6 +478,7 @@ export const TopicListPanel: React.FC<TopicListPanelProps> = ({
                 className="rounded border border-asphalt-700 bg-asphalt-900 px-1.5 py-0.5 text-[10px] text-asphalt-100 focus:border-pavasal-500 focus:outline-none"
               >
                 <option value="skip">Omitir</option>
+                <option value="merge">Combinar comentarios nuevos</option>
                 <option value="duplicate">Duplicar</option>
               </select>
             </label>
