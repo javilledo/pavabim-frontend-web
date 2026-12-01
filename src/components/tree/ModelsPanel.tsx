@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { getApiErrorMessage } from '../../api/client';
 import { isModelOutdated, modelsService } from '../../api/models.service';
@@ -69,6 +69,7 @@ export const ModelsPanel: React.FC = () => {
     fitCameraToModels,
     getModelElementIds,
     selectModelElements,
+    focusSelectionMap,
   } = useEngine();
 
   const [loadingModelKey, setLoadingModelKey] = useState<string | null>(null);
@@ -83,6 +84,7 @@ export const ModelsPanel: React.FC = () => {
   const [contextMenu, setContextMenu] = useState<ModelContextMenuState | null>(
     null,
   );
+  const lastClickedModelIdRef = useRef<string | null>(null);
 
   const visibleModelIdsKey = useMemo(
     () =>
@@ -264,6 +266,74 @@ export const ModelsPanel: React.FC = () => {
     [loadedModels],
   );
 
+  const selectableModelIdsInOrder = useMemo(() => {
+    const ordered: string[] = [];
+    if (user && currentProject) {
+      for (const model of projectModels) {
+        const targetId = model.ifcFileId || model.modelName;
+        const loadedModel = loadedModels.find(
+          (m) =>
+            m.id === targetId && (!m.projectId || m.projectId === projectId),
+        );
+        if (loadedModel?.visible) {
+          ordered.push(loadedModel.id);
+        }
+      }
+    }
+    for (const localModel of localLoadedModels) {
+      if (localModel.visible) {
+        ordered.push(localModel.id);
+      }
+    }
+    return ordered;
+  }, [
+    currentProject,
+    loadedModels,
+    localLoadedModels,
+    projectId,
+    projectModels,
+    user,
+  ]);
+
+  const handleModelCardClick = useCallback(
+    async (e: React.MouseEvent, modelId: string) => {
+      const isAdditive = e.ctrlKey || e.metaKey;
+      if (e.shiftKey && lastClickedModelIdRef.current) {
+        const anchorIdx = selectableModelIdsInOrder.indexOf(
+          lastClickedModelIdRef.current,
+        );
+        const targetIdx = selectableModelIdsInOrder.indexOf(modelId);
+        if (anchorIdx !== -1 && targetIdx !== -1) {
+          const start = Math.min(anchorIdx, targetIdx);
+          const end = Math.max(anchorIdx, targetIdx);
+          const rangeIds = selectableModelIdsInOrder.slice(start, end + 1);
+          const entries = await Promise.all(
+            rangeIds.map(async (id) => [id, await getModelElementIds(id)] as const),
+          );
+          const nextMap: Record<string, number[]> = isAdditive
+            ? { ...useViewerStore.getState().selectedElementsMap }
+            : {};
+          for (const [id, ids] of entries) {
+            if (ids.length > 0) {
+              nextMap[id] = ids;
+            }
+          }
+          await focusSelectionMap(nextMap, false);
+          return;
+        }
+      }
+
+      lastClickedModelIdRef.current = modelId;
+      await selectModelElements(modelId, isAdditive);
+    },
+    [
+      focusSelectionMap,
+      getModelElementIds,
+      selectModelElements,
+      selectableModelIdsInOrder,
+    ],
+  );
+
   const renderLocalModelCard = (localModel: LoadedModel) => {
     const canSelect = isEngineReady && localModel.visible;
     const selectedCount = selectedElementsMap[localModel.id]?.length ?? 0;
@@ -283,7 +353,7 @@ export const ModelsPanel: React.FC = () => {
         tabIndex={canSelect ? 0 : undefined}
         onClick={
           canSelect
-            ? (e) => void selectModelElements(localModel.id, e.ctrlKey || e.metaKey)
+            ? (e) => void handleModelCardClick(e, localModel.id)
             : undefined
         }
         onContextMenu={
@@ -306,7 +376,7 @@ export const ModelsPanel: React.FC = () => {
         }
         title={
           canSelect
-            ? `Clic para seleccionar todos los elementos del modelo${totalElements > 0 ? ` (${totalElements})` : ''} · Ctrl + clic para sumar/alternar · Clic derecho para Zoom`
+            ? `Clic para seleccionar todos los elementos del modelo${totalElements > 0 ? ` (${totalElements})` : ''} · Shift + clic para rango · Ctrl + clic para sumar/alternar · Clic derecho para Zoom`
             : undefined
         }
         className={getModelCardClassName(
@@ -766,11 +836,7 @@ export const ModelsPanel: React.FC = () => {
                 tabIndex={canSelectModel ? 0 : undefined}
                 onClick={
                   canSelectModel && loadedModel
-                    ? (e) =>
-                        void selectModelElements(
-                          loadedModel.id,
-                          e.ctrlKey || e.metaKey,
-                        )
+                    ? (e) => void handleModelCardClick(e, loadedModel.id)
                     : undefined
                 }
                 onContextMenu={
