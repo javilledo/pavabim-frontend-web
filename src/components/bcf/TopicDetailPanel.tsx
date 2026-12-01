@@ -755,7 +755,7 @@ export const TopicDetailPanel: React.FC<TopicDetailPanelProps> = ({
         );
       }
 
-      let attachedVpGuid: string | undefined;
+      let attachedVp: BcfViewpoint | undefined;
       if (attachViewToComment && isEngineReady) {
         const vpPayload = await onRequestCaptureViewpoint(
           'Capturar vista 3D para adjuntar al comentario',
@@ -763,27 +763,135 @@ export const TopicDetailPanel: React.FC<TopicDetailPanelProps> = ({
         if (!vpPayload) {
           throw new Error('__CANCELLED__');
         }
-        const createdVp = await bcfService.createViewpoint(
+        attachedVp = await bcfService.createViewpoint(
           projectId,
           topicGuid,
           vpPayload,
         );
-        attachedVpGuid = createdVp.guid;
       }
 
-      return bcfService.createComment(projectId, topicGuid, {
-        ...(trimmed ? { comment: trimmed } : {}),
-        ...(attachedVpGuid ? { viewpoint_guid: attachedVpGuid } : {}),
-      });
+      const createdComment = await bcfService.createComment(
+        projectId,
+        topicGuid,
+        {
+          ...(trimmed ? { comment: trimmed } : {}),
+          ...(attachedVp ? { viewpoint_guid: attachedVp.guid } : {}),
+        },
+      );
+      return { createdComment, attachedVp };
     },
-    onSuccess: () => {
+    onMutate: async () => {
+      if (attachViewToComment) return undefined;
+      const trimmed = commentText.trim();
+      if (!trimmed || !topicGuid) return undefined;
+
+      await queryClient.cancelQueries({
+        queryKey: ['bcf-topic', projectId, topicGuid],
+      });
+      const prevTopic = queryClient.getQueryData<BcfTopic>([
+        'bcf-topic',
+        projectId,
+        topicGuid,
+      ]);
+      const prevList = queryClient.getQueryData<BcfTopic[]>([
+        'bcf-topics',
+        projectId,
+      ]);
+      const optimisticGuid = `optimistic-comment-${Date.now()}`;
+      const optimisticComment = {
+        guid: optimisticGuid,
+        date: new Date().toISOString(),
+        author: user?.email || user?.displayName || 'Tú',
+        author_uid: user?.uid,
+        comment: trimmed,
+        topic_guid: topicGuid,
+      };
+
+      const appendComment = (t: BcfTopic): BcfTopic => {
+        const nextComments = [...(t.comments ?? []), optimisticComment];
+        return {
+          ...t,
+          comments: nextComments,
+          comments_count: (t.comments_count ?? t.comments?.length ?? 0) + 1,
+        };
+      };
+
+      if (prevTopic) {
+        queryClient.setQueryData<BcfTopic>(
+          ['bcf-topic', projectId, topicGuid],
+          appendComment(prevTopic),
+        );
+      }
+      if (prevList) {
+        queryClient.setQueryData<BcfTopic[]>(
+          ['bcf-topics', projectId],
+          prevList.map((t) => (t.guid === topicGuid ? appendComment(t) : t)),
+        );
+      }
+
+      const previousText = commentText;
+      setCommentText('');
+      setMentionTrigger(null);
+
+      return { prevTopic, prevList, optimisticGuid, previousText };
+    },
+    onSuccess: ({ createdComment, attachedVp }, _vars, context) => {
       setErrorMsg(null);
       setCommentText('');
       setMentionTrigger(null);
       setAttachViewToComment(false);
-      invalidateTopicData();
+
+      const applyServerComment = (t: BcfTopic): BcfTopic => {
+        const existingComments = t.comments ?? [];
+        const withoutOptimistic = context?.optimisticGuid
+          ? existingComments.filter((c) => c.guid !== context.optimisticGuid)
+          : existingComments;
+        const nextComments = [...withoutOptimistic, createdComment];
+        const nextViewpoints = attachedVp
+          ? [...(t.viewpoints ?? []), attachedVp]
+          : t.viewpoints;
+        return {
+          ...t,
+          comments: nextComments,
+          comments_count: nextComments.length,
+          ...(nextViewpoints
+            ? {
+                viewpoints: nextViewpoints,
+                viewpoints_count: nextViewpoints.length,
+              }
+            : {}),
+        };
+      };
+
+      if (topicGuid) {
+        queryClient.setQueryData<BcfTopic>(
+          ['bcf-topic', projectId, topicGuid],
+          (prev) => (prev ? applyServerComment(prev) : prev),
+        );
+        queryClient.setQueryData<BcfTopic[]>(
+          ['bcf-topics', projectId],
+          (prev) =>
+            prev
+              ? prev.map((t) =>
+                  t.guid === topicGuid ? applyServerComment(t) : t,
+                )
+              : prev,
+        );
+      }
     },
-    onError: (err) => {
+    onError: (err, _vars, context) => {
+      if (context?.prevTopic && topicGuid) {
+        queryClient.setQueryData(
+          ['bcf-topic', projectId, topicGuid],
+          context.prevTopic,
+        );
+      }
+      if (context?.prevList) {
+        queryClient.setQueryData(['bcf-topics', projectId], context.prevList);
+      }
+      if (context?.previousText !== undefined) {
+        setCommentText(context.previousText);
+      }
       if (err instanceof Error && err.message === '__CANCELLED__') return;
       setErrorMsg(getApiErrorMessage(err));
     },
@@ -792,11 +900,61 @@ export const TopicDetailPanel: React.FC<TopicDetailPanelProps> = ({
   const deleteCommentMutation = useMutation({
     mutationFn: (commentGuid: string) =>
       bcfService.deleteComment(projectId, topicGuid!, commentGuid),
+    onMutate: async (commentGuid) => {
+      if (!topicGuid) return undefined;
+      await queryClient.cancelQueries({
+        queryKey: ['bcf-topic', projectId, topicGuid],
+      });
+      const prevTopic = queryClient.getQueryData<BcfTopic>([
+        'bcf-topic',
+        projectId,
+        topicGuid,
+      ]);
+      const prevList = queryClient.getQueryData<BcfTopic[]>([
+        'bcf-topics',
+        projectId,
+      ]);
+
+      const removeComment = (t: BcfTopic): BcfTopic => {
+        const nextComments = (t.comments ?? []).filter(
+          (c) => c.guid !== commentGuid,
+        );
+        return {
+          ...t,
+          comments: nextComments,
+          comments_count: Math.max(0, nextComments.length),
+        };
+      };
+
+      if (prevTopic) {
+        queryClient.setQueryData<BcfTopic>(
+          ['bcf-topic', projectId, topicGuid],
+          removeComment(prevTopic),
+        );
+      }
+      if (prevList) {
+        queryClient.setQueryData<BcfTopic[]>(
+          ['bcf-topics', projectId],
+          prevList.map((t) => (t.guid === topicGuid ? removeComment(t) : t)),
+        );
+      }
+      return { prevTopic, prevList };
+    },
+    onError: (err, _commentGuid, context) => {
+      if (context?.prevTopic && topicGuid) {
+        queryClient.setQueryData(
+          ['bcf-topic', projectId, topicGuid],
+          context.prevTopic,
+        );
+      }
+      if (context?.prevList) {
+        queryClient.setQueryData(['bcf-topics', projectId], context.prevList);
+      }
+      setErrorMsg(getApiErrorMessage(err));
+    },
     onSuccess: () => {
       setErrorMsg(null);
-      invalidateTopicData();
     },
-    onError: (err) => setErrorMsg(getApiErrorMessage(err)),
   });
 
   const handleApplyViewpoint = async (vp: BcfViewpoint) => {
