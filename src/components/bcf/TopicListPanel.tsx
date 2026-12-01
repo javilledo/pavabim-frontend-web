@@ -1,9 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { bcfService } from '../../api/bcf.service';
+import { getApiErrorMessage } from '../../api/client';
 import type { ProjectMember } from '../../types/api.types';
 import type {
+  BcfArchiveVersion,
+  BcfImportConflictMode,
   BcfProjectExtensions,
   BcfTopic,
+  ImportBcfResponse,
 } from '../../types/bcf.types';
 import {
   filterAllowedTopicStatuses,
@@ -45,7 +49,14 @@ interface TopicListPanelProps {
   onOpenCreate: () => void;
   onSelectTopic: (topicGuid: string) => void;
   onQuickApplyViewpoint: (topic: BcfTopic) => Promise<void>;
-  onExportBcf: (selectedTopicGuids?: string[]) => Promise<void>;
+  onExportBcf: (
+    selectedTopicGuids?: string[],
+    version?: BcfArchiveVersion,
+  ) => Promise<void>;
+  onImportBcf: (
+    file: File,
+    onConflict: BcfImportConflictMode,
+  ) => Promise<ImportBcfResponse>;
 }
 
 export function getStatusBadgeStyle(status: string): string {
@@ -137,6 +148,7 @@ export const TopicListPanel: React.FC<TopicListPanelProps> = ({
   onSelectTopic,
   onQuickApplyViewpoint,
   onExportBcf,
+  onImportBcf,
 }) => {
   const [selectedGuids, setSelectedGuids] = useState<Set<string>>(new Set());
   const [applyingThumbGuid, setApplyingThumbGuid] = useState<string | null>(
@@ -148,6 +160,16 @@ export const TopicListPanel: React.FC<TopicListPanelProps> = ({
     topic: BcfTopic;
   } | null>(null);
   const [isExporting, setIsExporting] = useState(false);
+  const [exportVersion, setExportVersion] = useState<BcfArchiveVersion>('3.0');
+  const [showImportBox, setShowImportBox] = useState(false);
+  const [importConflictMode, setImportConflictMode] =
+    useState<BcfImportConflictMode>('skip');
+  const [isImporting, setIsImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importResult, setImportResult] = useState<ImportBcfResponse | null>(
+    null,
+  );
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [isAssigneeMenuOpen, setIsAssigneeMenuOpen] = useState(false);
   const [isDisciplineMenuOpen, setIsDisciplineMenuOpen] = useState(false);
@@ -298,14 +320,37 @@ export const TopicListPanel: React.FC<TopicListPanelProps> = ({
     setIsExporting(true);
     try {
       if (validSelectedGuids.length > 0) {
-        await onExportBcf(validSelectedGuids);
+        await onExportBcf(validSelectedGuids, exportVersion);
       } else if (hasActiveFilters && topics.length > 0) {
-        await onExportBcf(topics.map((t) => t.guid));
+        await onExportBcf(
+          topics.map((t) => t.guid),
+          exportVersion,
+        );
       } else {
-        await onExportBcf(undefined);
+        await onExportBcf(undefined, exportVersion);
       }
     } finally {
       setIsExporting(false);
+    }
+  };
+
+  const handleImportFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setIsImporting(true);
+    setImportError(null);
+    setImportResult(null);
+    try {
+      const res = await onImportBcf(file, importConflictMode);
+      setImportResult(res);
+    } catch (err) {
+      setImportError(getApiErrorMessage(err));
+    } finally {
+      setIsImporting(false);
     }
   };
 
@@ -336,26 +381,61 @@ export const TopicListPanel: React.FC<TopicListPanelProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            disabled={isExporting || (topics.length === 0 && !hasActiveFilters)}
-            onClick={() => void handleExportClick()}
-            className="rounded border border-asphalt-700 bg-asphalt-800 px-2 py-1 text-[10px] font-semibold text-asphalt-100 hover:border-pavasal-500/60 hover:text-pavasal-300 disabled:opacity-40 transition-colors"
-            title={
-              validSelectedGuids.length > 0
-                ? `Exportar ${validSelectedGuids.length} tópicos seleccionados a archivo .bcf`
-                : hasActiveFilters
-                  ? `Exportar los ${topics.length} tópicos filtrados a archivo .bcf`
-                  : 'Exportar todos los tópicos del proyecto a archivo .bcf'
-            }
-          >
-            {isExporting
-              ? 'Exportando...'
-              : validSelectedGuids.length > 0
-                ? `Exportar BCF (${validSelectedGuids.length})`
-                : 'Exportar BCF'}
-          </button>
+        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+          <div className="inline-flex items-stretch rounded border border-asphalt-700 bg-asphalt-800 overflow-hidden">
+            <select
+              value={exportVersion}
+              onChange={(e) =>
+                setExportVersion(e.target.value as BcfArchiveVersion)
+              }
+              disabled={isExporting}
+              aria-label="Versión BCF para exportar"
+              title="Versión del archivo BCF a exportar"
+              className="bg-asphalt-900 px-1.5 py-1 text-[10px] font-medium text-asphalt-200 border-r border-asphalt-700 focus:outline-none"
+            >
+              <option value="3.0">v3.0</option>
+              <option value="2.1">v2.1</option>
+              <option value="2.0">v2.0</option>
+            </select>
+            <button
+              type="button"
+              disabled={isExporting || (topics.length === 0 && !hasActiveFilters)}
+              onClick={() => void handleExportClick()}
+              className="px-2 py-1 text-[10px] font-semibold text-asphalt-100 hover:bg-asphalt-700/70 hover:text-pavasal-300 disabled:opacity-40 transition-colors"
+              title={
+                validSelectedGuids.length > 0
+                  ? `Exportar ${validSelectedGuids.length} tópicos seleccionados (BCF ${exportVersion})`
+                  : hasActiveFilters
+                    ? `Exportar los ${topics.length} tópicos filtrados (BCF ${exportVersion})`
+                    : `Exportar todos los tópicos del proyecto (BCF ${exportVersion})`
+              }
+            >
+              {isExporting
+                ? 'Exportando...'
+                : validSelectedGuids.length > 0
+                  ? `Exportar (${validSelectedGuids.length})`
+                  : 'Exportar'}
+            </button>
+          </div>
+
+          {canEditBcf && (
+            <button
+              type="button"
+              onClick={() => {
+                setImportError(null);
+                setImportResult(null);
+                setShowImportBox((prev) => !prev);
+              }}
+              className={`rounded border px-2 py-1 text-[10px] font-semibold transition-colors ${
+                showImportBox
+                  ? 'border-pavasal-500 bg-pavasal-500/20 text-pavasal-300'
+                  : 'border-asphalt-700 bg-asphalt-800 text-asphalt-100 hover:border-pavasal-500/60 hover:text-pavasal-300'
+              }`}
+              title="Importar archivo .bcf o .bcfzip (BCF 2.0, 2.1 o 3.0)"
+            >
+              Importar
+            </button>
+          )}
 
           {canEditBcf && (
             <button
@@ -368,6 +448,84 @@ export const TopicListPanel: React.FC<TopicListPanelProps> = ({
           )}
         </div>
       </div>
+
+      {/* Collapsible BCF Import Box */}
+      {canEditBcf && showImportBox && (
+        <div className="rounded border border-pavasal-500/40 bg-asphalt-950/80 p-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-pavasal-400">
+              Importar archivo BCF (.bcf / .bcfzip)
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowImportBox(false)}
+              className="text-[11px] text-asphalt-400 hover:text-asphalt-100"
+              title="Cerrar panel de importación"
+            >
+              ✕
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-1.5 text-[10px] text-asphalt-300">
+              <span>Si el GUID ya existe:</span>
+              <select
+                value={importConflictMode}
+                disabled={isImporting}
+                onChange={(e) =>
+                  setImportConflictMode(e.target.value as BcfImportConflictMode)
+                }
+                className="rounded border border-asphalt-700 bg-asphalt-900 px-1.5 py-0.5 text-[10px] text-asphalt-100 focus:border-pavasal-500 focus:outline-none"
+              >
+                <option value="skip">Omitir</option>
+                <option value="duplicate">Duplicar</option>
+              </select>
+            </label>
+
+            <input
+              ref={importFileInputRef}
+              type="file"
+              accept=".bcf,.bcfzip"
+              onChange={(e) => void handleImportFileChange(e)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={isImporting}
+              onClick={() => importFileInputRef.current?.click()}
+              className="rounded bg-pavasal-500 px-2.5 py-1 text-[11px] font-bold text-asphalt-950 hover:bg-pavasal-400 disabled:opacity-50 transition-colors"
+            >
+              {isImporting ? 'Importando...' : 'Seleccionar archivo'}
+            </button>
+          </div>
+
+          {importError && (
+            <div className="rounded border border-red-700/70 bg-red-950/60 p-2 text-[10px] text-red-200">
+              {importError}
+            </div>
+          )}
+
+          {importResult && (
+            <div className="rounded border border-emerald-600/50 bg-emerald-950/40 p-2 text-[10px] text-emerald-200 space-y-1">
+              <div className="font-semibold">
+                Importación completada (BCF {importResult.detectedVersion}):{' '}
+                {importResult.importedCount} importados
+                {importResult.skippedCount > 0
+                  ? `, ${importResult.skippedCount} omitidos`
+                  : ''}
+                .
+              </div>
+              {importResult.warnings && importResult.warnings.length > 0 && (
+                <ul className="list-disc pl-4 text-[10px] text-amber-300 space-y-0.5 max-h-24 overflow-y-auto">
+                  {importResult.warnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Search Bar & Filter Toggle */}
       <div className="flex items-center gap-1.5">

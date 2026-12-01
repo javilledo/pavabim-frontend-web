@@ -6,7 +6,12 @@ import { projectsService } from '../../api/projects.service';
 import { useAuth } from '../../auth/AuthProvider';
 import { useProjectRole } from '../../hooks/useProjectRole';
 import { useViewerStore } from '../../store/useViewerStore';
-import type { CreateViewpointPayload } from '../../types/bcf.types';
+import type {
+  BcfArchiveVersion,
+  BcfImportConflictMode,
+  CreateViewpointPayload,
+  ImportBcfResponse,
+} from '../../types/bcf.types';
 import {
   hasAllPavabimDisciplines,
   PAVABIM_DISCIPLINE_LABELS,
@@ -318,17 +323,39 @@ export const BcfIssuesPanel: React.FC = () => {
     }
   };
 
-  const handleExportBcf = async (selectedGuids?: string[]) => {
+  const handleExportBcf = async (
+    selectedGuids?: string[],
+    version: BcfArchiveVersion = '3.0',
+  ) => {
     try {
       setBannerError(null);
       await bcfService.exportBcfArchive(
         projectId,
         selectedGuids,
         currentProject?.name,
+        version,
       );
     } catch (err) {
       setBannerError(getApiErrorMessage(err));
     }
+  };
+
+  const handleImportBcf = async (
+    file: File,
+    onConflict: BcfImportConflictMode,
+  ): Promise<ImportBcfResponse> => {
+    setBannerError(null);
+    const result = await bcfService.importBcfArchive(
+      projectId,
+      file,
+      onConflict,
+    );
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['bcf-topics', projectId] }),
+      queryClient.invalidateQueries({ queryKey: ['bcf-topics-pins', projectId] }),
+      queryClient.invalidateQueries({ queryKey: ['bcf-stats', projectId] }),
+    ]);
+    return result;
   };
 
   const handleCaptureLocalViewpoint = async (e: React.FormEvent) => {
@@ -507,6 +534,7 @@ export const BcfIssuesPanel: React.FC = () => {
           }}
           onQuickApplyViewpoint={handleQuickApplyViewpoint}
           onExportBcf={handleExportBcf}
+          onImportBcf={handleImportBcf}
         />
       )}
 

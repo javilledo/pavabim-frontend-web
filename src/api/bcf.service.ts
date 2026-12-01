@@ -1,11 +1,13 @@
 import apiClient, { fetchAuthenticatedBlobUrl, normalizeApiPath } from './client';
 import type {
   AssignTopicPayload,
+  BcfArchiveVersion,
   BcfBimSnippet,
   BcfComment,
   BcfDocument,
   BcfDocumentReference,
   BcfHeaderFile,
+  BcfImportConflictMode,
   BcfProjectExtensions,
   BcfRelatedTopic,
   BcfTopic,
@@ -21,6 +23,7 @@ import type {
   DeleteBimSnippetResponse,
   DeleteTopicResponse,
   DeleteViewpointResponse,
+  ImportBcfResponse,
   PatchTopicPayload,
   PutTopicPayload,
   QueryEventsParams,
@@ -145,8 +148,11 @@ export const bcfService = {
     projectId: string,
     topicGuids?: string[],
     fallbackProjectName?: string,
+    version: BcfArchiveVersion = '3.0',
   ): Promise<void> {
-    const params: Record<string, string> = {};
+    const params: Record<string, string> = {
+      version,
+    };
     if (topicGuids && topicGuids.length > 0) {
       params.topic_guids = topicGuids.join(',');
     }
@@ -154,7 +160,7 @@ export const bcfService = {
     const response = await apiClient.get<Blob>(
       `${projectBcfBase(projectId)}/export/bcf`,
       {
-        params: Object.keys(params).length > 0 ? params : undefined,
+        params,
         responseType: 'blob',
         timeout: 180000,
       },
@@ -163,25 +169,49 @@ export const bcfService = {
     const safeName = (fallbackProjectName || 'proyecto')
       .trim()
       .replace(/[<>:"/\\|?*]+/g, '_');
+    const defaultExt = version === '3.0' ? '.bcf' : '.bcfzip';
     const disposition = response.headers['content-disposition'] as
       | string
       | undefined;
     const filename = parseContentDispositionFilename(
       disposition,
-      `${safeName}.bcf`,
+      `${safeName}_v${version}${defaultExt}`,
     );
 
     const blobUrl = URL.createObjectURL(response.data);
     try {
       const link = document.createElement('a');
       link.href = blobUrl;
-      link.download = filename.endsWith('.bcf') ? filename : `${filename}.bcf`;
+      link.download =
+        filename.endsWith('.bcf') || filename.endsWith('.bcfzip')
+          ? filename
+          : `${filename}${defaultExt}`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
     } finally {
       window.setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
     }
+  },
+
+  async importBcfArchive(
+    projectId: string,
+    file: File,
+    onConflict: BcfImportConflictMode = 'skip',
+  ): Promise<ImportBcfResponse> {
+    const formData = new FormData();
+    formData.append('file', file);
+
+    const { data } = await apiClient.post<ImportBcfResponse>(
+      `${projectBcfBase(projectId)}/import/bcf`,
+      formData,
+      {
+        params: { on_conflict: onConflict },
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 180000,
+      },
+    );
+    return data;
   },
 
   // ---------------------------------------------------------------------------

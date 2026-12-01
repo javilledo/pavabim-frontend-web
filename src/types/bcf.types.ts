@@ -252,6 +252,19 @@ export interface BcfTopic {
   authorization?: BcfTopicAuthorization;
 }
 
+export type BcfArchiveVersion = '3.0' | '2.1' | '2.0';
+export type BcfImportConflictMode = 'skip' | 'duplicate';
+
+export interface ImportBcfResponse {
+  success: boolean;
+  project_id: string;
+  detectedVersion: string;
+  importedCount: number;
+  skippedCount: number;
+  topics: BcfTopic[];
+  warnings?: string[];
+}
+
 export interface DeleteTopicResponse {
   success?: boolean;
   guid?: string;
