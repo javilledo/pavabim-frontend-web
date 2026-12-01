@@ -45,6 +45,8 @@ interface TopicListPanelProps {
   extensions: BcfProjectExtensions | undefined;
   members: ProjectMember[];
   filters: TopicListFilters;
+  viewMode: 'cards' | 'list';
+  onChangeViewMode: (mode: 'cards' | 'list') => void;
   onChangeFilters: (next: TopicListFilters) => void;
   onOpenCreate: () => void;
   onSelectTopic: (topicGuid: string) => void;
@@ -143,6 +145,8 @@ export const TopicListPanel: React.FC<TopicListPanelProps> = ({
   extensions,
   members,
   filters,
+  viewMode,
+  onChangeViewMode,
   onChangeFilters,
   onOpenCreate,
   onSelectTopic,
@@ -973,33 +977,90 @@ export const TopicListPanel: React.FC<TopicListPanelProps> = ({
         </div>
       )}
 
-      {/* Batch Selection Helper Bar */}
+      {/* Batch Selection Helper Bar & View Mode Toggle */}
       {topics.length > 0 && (
-        <div className="flex items-center justify-between px-0.5 text-[10px] text-asphalt-400">
-          <label className="inline-flex items-center gap-1.5 cursor-pointer hover:text-asphalt-200">
-            <input
-              type="checkbox"
-              checked={
-                topics.length > 0 && validSelectedGuids.length === topics.length
-              }
-              onChange={toggleSelectAllVisible}
-              className="accent-pavasal-500 rounded"
-            />
-            <span>
-              {validSelectedGuids.length > 0
-                ? `${validSelectedGuids.length} seleccionados para exportar`
-                : 'Seleccionar para exportar .bcf'}
-            </span>
-          </label>
-          {validSelectedGuids.length > 0 && (
+        <div className="flex items-center justify-between gap-2 px-0.5 text-[10px] text-asphalt-400">
+          <div className="flex items-center gap-2 min-w-0">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer hover:text-asphalt-200 truncate">
+              <input
+                type="checkbox"
+                checked={
+                  topics.length > 0 && validSelectedGuids.length === topics.length
+                }
+                onChange={toggleSelectAllVisible}
+                className="accent-pavasal-500 rounded shrink-0"
+              />
+              <span className="truncate">
+                {validSelectedGuids.length > 0
+                  ? `${validSelectedGuids.length} seleccionados para exportar`
+                  : 'Seleccionar para exportar .bcf'}
+              </span>
+            </label>
+            {validSelectedGuids.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedGuids(new Set())}
+                className="text-pavasal-400 hover:text-pavasal-300 shrink-0"
+              >
+                Deseleccionar
+              </button>
+            )}
+          </div>
+
+          <div
+            role="group"
+            aria-label="Modo de visualización de tópicos"
+            className="inline-flex items-center rounded border border-asphalt-700 bg-asphalt-900 p-0.5 shrink-0"
+          >
             <button
               type="button"
-              onClick={() => setSelectedGuids(new Set())}
-              className="text-pavasal-400 hover:text-pavasal-300"
+              onClick={() => onChangeViewMode('cards')}
+              aria-pressed={viewMode === 'cards'}
+              title="Vista por tarjetas"
+              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                viewMode === 'cards'
+                  ? 'bg-pavasal-500 text-asphalt-950 font-semibold'
+                  : 'text-asphalt-300 hover:text-white'
+              }`}
             >
-              Deseleccionar
+              <svg
+                className="w-3 h-3"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                aria-hidden="true"
+              >
+                <rect x="2" y="2.5" width="12" height="4.5" rx="1" />
+                <rect x="2" y="9" width="12" height="4.5" rx="1" />
+              </svg>
+              <span>Tarjetas</span>
             </button>
-          )}
+            <button
+              type="button"
+              onClick={() => onChangeViewMode('list')}
+              aria-pressed={viewMode === 'list'}
+              title="Vista por lista compacta"
+              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                viewMode === 'list'
+                  ? 'bg-pavasal-500 text-asphalt-950 font-semibold'
+                  : 'text-asphalt-300 hover:text-white'
+              }`}
+            >
+              <svg
+                className="w-3 h-3"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
+              </svg>
+              <span>Lista</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -1046,6 +1107,64 @@ export const TopicListPanel: React.FC<TopicListPanelProps> = ({
                 topic.default_viewpoint_guid ||
                 (topic.viewpoints_count ?? 0) > 0,
             );
+
+            if (viewMode === 'list') {
+              return (
+                <div
+                  key={topic.guid}
+                  onClick={() => onSelectTopic(topic.guid)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') onSelectTopic(topic.guid);
+                  }}
+                  className={`rounded border px-2 py-1.5 transition-colors cursor-pointer space-y-1 ${
+                    isChecked
+                      ? 'border-pavasal-500/80 bg-asphalt-800/90'
+                      : 'border-asphalt-700 bg-asphalt-900/70 hover:bg-asphalt-800/80 hover:border-pavasal-500/60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => toggleTopicChecked(topic.guid)}
+                        aria-label={`Seleccionar ${topic.server_assigned_id || topic.title}`}
+                        className="accent-pavasal-500 shrink-0 cursor-pointer"
+                      />
+                      <span className="rounded bg-asphalt-950 border border-asphalt-700 px-1.5 py-0.5 font-mono text-[10px] font-bold text-pavasal-400 shrink-0">
+                        {topic.server_assigned_id || topic.guid.slice(0, 8)}
+                      </span>
+                      <span
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold shrink-0 ${getStatusBadgeStyle(topic.topic_status)}`}
+                      >
+                        {translateTopicStatus(topic.topic_status)}
+                      </span>
+                      <span className="rounded bg-asphalt-950/80 px-1.5 py-0.5 text-[10px] text-asphalt-300 truncate">
+                        {translateTopicType(topic.topic_type)}
+                      </span>
+                    </div>
+
+                    <span
+                      className={`text-[10px] truncate max-w-[120px] shrink-0 ${
+                        assigneeLabel
+                          ? 'text-asphalt-200'
+                          : 'text-asphalt-500 italic'
+                      }`}
+                      title={topic.assigned_to || 'Sin asignar'}
+                    >
+                      {assigneeLabel || 'Sin asignar'}
+                    </span>
+                  </div>
+
+                  <div className="pl-5 text-[11px] font-semibold text-asphalt-50 truncate">
+                    {topic.title}
+                  </div>
+                </div>
+              );
+            }
 
             return (
               <div

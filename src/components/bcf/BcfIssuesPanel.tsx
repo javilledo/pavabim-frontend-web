@@ -75,6 +75,7 @@ export const BcfIssuesPanel: React.FC = () => {
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [localViewTitle, setLocalViewTitle] = useState('');
   const [capturingLocal, setCapturingLocal] = useState(false);
+  const [topicViewMode, setTopicViewMode] = useState<'cards' | 'list'>('cards');
 
   const [filters, setFilters] = useState<TopicListFilters>({
     search: '',
@@ -523,6 +524,8 @@ export const BcfIssuesPanel: React.FC = () => {
           extensions={extensionsQuery.data}
           members={membersQuery.data ?? []}
           filters={filters}
+          viewMode={topicViewMode}
+          onChangeViewMode={setTopicViewMode}
           onChangeFilters={setFilters}
           onOpenCreate={() => {
             setBannerError(null);
