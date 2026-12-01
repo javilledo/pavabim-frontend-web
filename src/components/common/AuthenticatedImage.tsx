@@ -1,6 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import { fetchAuthenticatedBlobUrl } from '../../api/client';
 
+const MAX_IMAGE_CACHE_ENTRIES = 200;
+const authenticatedImageCache = new Map<string, string>();
+
+function cacheImageBlobUrl(src: string, blobUrl: string): void {
+  if (authenticatedImageCache.size >= MAX_IMAGE_CACHE_ENTRIES) {
+    const oldestKey = authenticatedImageCache.keys().next().value;
+    if (oldestKey) {
+      const oldestUrl = authenticatedImageCache.get(oldestKey);
+      authenticatedImageCache.delete(oldestKey);
+      if (oldestUrl) URL.revokeObjectURL(oldestUrl);
+    }
+  }
+  authenticatedImageCache.set(src, blobUrl);
+}
+
 interface AuthenticatedImageProps {
   src: string | null | undefined;
   alt: string;
@@ -31,8 +46,15 @@ export const AuthenticatedImage: React.FC<AuthenticatedImageProps> = ({
       return;
     }
 
+    const cached = authenticatedImageCache.get(src);
+    if (cached) {
+      setResolvedUrl(cached);
+      setLoading(false);
+      setFailed(false);
+      return;
+    }
+
     let cancelled = false;
-    let generatedBlobUrl: string | null = null;
 
     setLoading(true);
     setFailed(false);
@@ -40,10 +62,10 @@ export const AuthenticatedImage: React.FC<AuthenticatedImageProps> = ({
     fetchAuthenticatedBlobUrl(src)
       .then((blobUrl) => {
         if (cancelled) {
-          URL.revokeObjectURL(blobUrl);
+          cacheImageBlobUrl(src, blobUrl);
           return;
         }
-        generatedBlobUrl = blobUrl;
+        cacheImageBlobUrl(src, blobUrl);
         setResolvedUrl(blobUrl);
         setLoading(false);
       })
@@ -57,9 +79,6 @@ export const AuthenticatedImage: React.FC<AuthenticatedImageProps> = ({
 
     return () => {
       cancelled = true;
-      if (generatedBlobUrl) {
-        URL.revokeObjectURL(generatedBlobUrl);
-      }
     };
   }, [src]);
 

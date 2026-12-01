@@ -153,61 +153,23 @@ export const BcfIssuesPanel: React.FC = () => {
     staleTime: 1000 * 60 * 2,
   });
 
-  const singleServerAssignee =
-    filters.assignedTos.length === 1 &&
-    filters.assignedTos[0] !== UNASSIGNED_FILTER_VALUE
-      ? filters.assignedTos[0]
-      : '';
-  const singleServerLabel =
-    filters.labels.length === 1 ? filters.labels[0] : '';
-
   const topicsQuery = useQuery({
-    queryKey: [
-      'bcf-topics',
-      projectId,
-      filters.search,
-      filters.statuses.join(','),
-      filters.topicType,
-      singleServerAssignee,
-      filters.assignedTos.length > 1 ||
-      filters.assignedTos.includes(UNASSIGNED_FILTER_VALUE)
-        ? 'multi-assignee'
-        : 'single-assignee',
-      singleServerLabel,
-      filters.labels.length > 1 ? 'multi-label' : 'single-label',
-      filters.orderBy,
-    ],
-    queryFn: () => {
-      const trimmedSearch = filters.search.trim();
-      const looksLikeCode = /^TOP-\d+$/i.test(trimmedSearch);
-      const needsClientMultiFilter =
-        filters.assignedTos.length > 1 ||
-        filters.assignedTos.includes(UNASSIGNED_FILTER_VALUE) ||
-        filters.labels.length > 1;
-      return bcfService.getTopics(projectId, {
-        ...(looksLikeCode
-          ? { server_assigned_id: trimmedSearch.toUpperCase() }
-          : trimmedSearch
-            ? { search: trimmedSearch }
-            : {}),
-        ...(filters.statuses.length > 0
-          ? { topic_status: filters.statuses.join(',') }
-          : {}),
-        ...(filters.topicType ? { topic_type: filters.topicType } : {}),
-        ...(singleServerAssignee ? { assigned_to: singleServerAssignee } : {}),
-        ...(singleServerLabel ? { labels: singleServerLabel } : {}),
-        $orderby: filters.orderBy,
-        $top: needsClientMultiFilter ? 250 : 100,
-      });
-    },
+    queryKey: ['bcf-topics', projectId],
+    queryFn: () =>
+      bcfService.getTopics(projectId, {
+        includeDetails: true,
+        $orderby: 'modified_date desc',
+        $top: 250,
+      }),
     enabled: isRemoteReady,
+    staleTime: 1000 * 60 * 2,
   });
 
   const filteredTopics = useMemo(() => {
     const raw = topicsQuery.data ?? [];
-    if (filters.assignedTos.length === 0 && filters.labels.length === 0) {
-      return raw;
-    }
+    const trimmedSearch = filters.search.trim().toLowerCase();
+    const wantedStatuses = new Set(filters.statuses.map((s) => s.toLowerCase()));
+    const wantedType = filters.topicType.trim().toLowerCase();
     const wantedAssignees = new Set(
       filters.assignedTos.map((v) => v.toLowerCase()),
     );
@@ -216,7 +178,29 @@ export const BcfIssuesPanel: React.FC = () => {
     );
     const wantedLabels = new Set(filters.labels.map((l) => l.toLowerCase()));
 
-    return raw.filter((t) => {
+    const filtered = raw.filter((t) => {
+      if (trimmedSearch) {
+        const code = (t.server_assigned_id ?? '').toLowerCase();
+        const title = (t.title ?? '').toLowerCase();
+        const desc = (t.description ?? '').toLowerCase();
+        if (
+          !code.includes(trimmedSearch) &&
+          !title.includes(trimmedSearch) &&
+          !desc.includes(trimmedSearch)
+        ) {
+          return false;
+        }
+      }
+      if (wantedStatuses.size > 0) {
+        if (!wantedStatuses.has((t.topic_status ?? '').toLowerCase())) {
+          return false;
+        }
+      }
+      if (wantedType) {
+        if ((t.topic_type ?? '').toLowerCase() !== wantedType) {
+          return false;
+        }
+      }
       if (wantedAssignees.size > 0) {
         const assignee = (t.assigned_to ?? '').trim().toLowerCase();
         const matchesAssignee = !assignee
@@ -233,7 +217,37 @@ export const BcfIssuesPanel: React.FC = () => {
       }
       return true;
     });
-  }, [filters.assignedTos, filters.labels, topicsQuery.data]);
+
+    const sorted = [...filtered];
+    switch (filters.orderBy) {
+      case 'creation_date desc':
+        sorted.sort((a, b) =>
+          (b.creation_date ?? '').localeCompare(a.creation_date ?? ''),
+        );
+        break;
+      case 'server_assigned_id asc':
+        sorted.sort((a, b) =>
+          (a.server_assigned_id ?? '').localeCompare(
+            b.server_assigned_id ?? '',
+            undefined,
+            { numeric: true },
+          ),
+        );
+        break;
+      case 'index asc':
+        sorted.sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+        break;
+      case 'modified_date desc':
+      default:
+        sorted.sort((a, b) =>
+          (b.modified_date ?? b.creation_date ?? '').localeCompare(
+            a.modified_date ?? a.creation_date ?? '',
+          ),
+        );
+        break;
+    }
+    return sorted;
+  }, [filters, topicsQuery.data]);
 
   const requestCaptureViewpoint = useCallback(
     async (modalTitle?: string): Promise<CreateViewpointPayload | null> => {

@@ -457,6 +457,33 @@ export const TopicDetailPanel: React.FC<TopicDetailPanelProps> = ({
     queryKey: ['bcf-topic', projectId, topicGuid],
     queryFn: () => bcfService.getTopicById(projectId, topicGuid!, true),
     enabled: mode === 'detail' && Boolean(projectId && topicGuid),
+    staleTime: 1000 * 60 * 2,
+    initialData: () => {
+      if (!topicGuid) return undefined;
+      const cachedList = queryClient.getQueryData<BcfTopic[]>([
+        'bcf-topics',
+        projectId,
+      ]);
+      const match = cachedList?.find((t) => t.guid === topicGuid);
+      if (
+        match &&
+        Array.isArray(match.viewpoints) &&
+        Array.isArray(match.comments)
+      ) {
+        return match;
+      }
+      return undefined;
+    },
+    initialDataUpdatedAt: () =>
+      queryClient.getQueryState(['bcf-topics', projectId])?.dataUpdatedAt,
+    placeholderData: () => {
+      if (!topicGuid) return undefined;
+      const cachedList = queryClient.getQueryData<BcfTopic[]>([
+        'bcf-topics',
+        projectId,
+      ]);
+      return cachedList?.find((t) => t.guid === topicGuid);
+    },
   });
 
   const topic = topicQuery.data;
@@ -586,11 +613,52 @@ export const TopicDetailPanel: React.FC<TopicDetailPanelProps> = ({
       bcfService.patchTopic(projectId, topicGuid!, {
         topic_status: nextStatus,
       }),
+    onMutate: async (nextStatus) => {
+      await queryClient.cancelQueries({
+        queryKey: ['bcf-topic', projectId, topicGuid],
+      });
+      const prevTopic = queryClient.getQueryData<BcfTopic>([
+        'bcf-topic',
+        projectId,
+        topicGuid,
+      ]);
+      const prevList = queryClient.getQueryData<BcfTopic[]>([
+        'bcf-topics',
+        projectId,
+      ]);
+
+      if (prevTopic) {
+        queryClient.setQueryData<BcfTopic>(['bcf-topic', projectId, topicGuid], {
+          ...prevTopic,
+          topic_status: nextStatus,
+        });
+      }
+      if (prevList && topicGuid) {
+        queryClient.setQueryData<BcfTopic[]>(
+          ['bcf-topics', projectId],
+          prevList.map((t) =>
+            t.guid === topicGuid ? { ...t, topic_status: nextStatus } : t,
+          ),
+        );
+      }
+      return { prevTopic, prevList };
+    },
+    onError: (err, _nextStatus, context) => {
+      if (context?.prevTopic) {
+        queryClient.setQueryData(
+          ['bcf-topic', projectId, topicGuid],
+          context.prevTopic,
+        );
+      }
+      if (context?.prevList) {
+        queryClient.setQueryData(['bcf-topics', projectId], context.prevList);
+      }
+      setErrorMsg(getApiErrorMessage(err));
+    },
     onSuccess: () => {
       setErrorMsg(null);
       invalidateTopicData();
     },
-    onError: (err) => setErrorMsg(getApiErrorMessage(err)),
   });
 
   const deleteTopicMutation = useMutation({
@@ -977,8 +1045,18 @@ export const TopicDetailPanel: React.FC<TopicDetailPanelProps> = ({
     );
   }
 
-  const viewpoints = topic.viewpoints ?? [];
+  const isLoadingDetail =
+    topicQuery.isPlaceholderData || topicQuery.isFetching;
+  const hasKnownViewpoints = Boolean(
+    topic.default_viewpoint_guid || (topic.viewpoints_count ?? 0) > 0,
+  );
+  const viewpoints: BcfViewpoint[] =
+    topic.viewpoints ??
+    (topic.default_viewpoint_guid
+      ? [{ guid: topic.default_viewpoint_guid }]
+      : []);
   const viewpointByGuid = new Map(viewpoints.map((vp) => [vp.guid, vp]));
+  const hasKnownComments = (topic.comments_count ?? 0) > 0;
   const comments = topic.comments ?? [];
 
   const assigneeMember = topic.assigned_to
@@ -1228,9 +1306,15 @@ export const TopicDetailPanel: React.FC<TopicDetailPanelProps> = ({
         </div>
 
         {viewpoints.length === 0 ? (
-          <p className="rounded border border-dashed border-asphalt-700 p-3 text-center text-[11px] text-asphalt-400">
-            Este tópico aún no tiene puntos de vista guardados.
-          </p>
+          isLoadingDetail && hasKnownViewpoints ? (
+            <p className="rounded border border-dashed border-asphalt-700 p-3 text-center text-[11px] text-asphalt-400">
+              Cargando puntos de vista...
+            </p>
+          ) : (
+            <p className="rounded border border-dashed border-asphalt-700 p-3 text-center text-[11px] text-asphalt-400">
+              Este tópico aún no tiene puntos de vista guardados.
+            </p>
+          )
         ) : (
           <div className="grid grid-cols-2 gap-2">
             {viewpoints.map((vp, idx) => {
@@ -1339,9 +1423,15 @@ export const TopicDetailPanel: React.FC<TopicDetailPanelProps> = ({
         </h5>
 
         {comments.length === 0 ? (
-          <p className="text-[11px] text-asphalt-400">
-            Aún no hay comentarios en este tópico.
-          </p>
+          topic.comments === undefined && isLoadingDetail && hasKnownComments ? (
+            <p className="text-[11px] text-asphalt-400">
+              Cargando comentarios...
+            </p>
+          ) : (
+            <p className="text-[11px] text-asphalt-400">
+              Aún no hay comentarios en este tópico.
+            </p>
+          )
         ) : (
           <div className="space-y-2">
             {comments.map((c) => {
