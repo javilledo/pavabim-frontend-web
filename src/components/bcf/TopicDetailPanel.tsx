@@ -746,17 +746,17 @@ export const TopicDetailPanel: React.FC<TopicDetailPanelProps> = ({
   });
 
   const addCommentMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (vars: { text: string; attachView: boolean }) => {
       if (!topicGuid) throw new Error('Tópico no válido');
-      const trimmed = commentText.trim();
-      if (!trimmed && !attachViewToComment) {
+      const trimmed = vars.text.trim();
+      if (!trimmed && !vars.attachView) {
         throw new Error(
           'Escribe un comentario o activa "Adjuntar vista 3D actual".',
         );
       }
 
       let attachedVp: BcfViewpoint | undefined;
-      if (attachViewToComment && isEngineReady) {
+      if (vars.attachView && isEngineReady) {
         const vpPayload = await onRequestCaptureViewpoint(
           'Capturar vista 3D para adjuntar al comentario',
         );
@@ -780,9 +780,9 @@ export const TopicDetailPanel: React.FC<TopicDetailPanelProps> = ({
       );
       return { createdComment, attachedVp };
     },
-    onMutate: async () => {
-      if (attachViewToComment) return undefined;
-      const trimmed = commentText.trim();
+    onMutate: async (vars) => {
+      if (vars.attachView) return undefined;
+      const trimmed = vars.text.trim();
       if (!trimmed || !topicGuid) return undefined;
 
       await queryClient.cancelQueries({
@@ -1782,7 +1782,10 @@ export const TopicDetailPanel: React.FC<TopicDetailPanelProps> = ({
             onSubmit={(e) => {
               e.preventDefault();
               if (!commentText.trim() && !attachViewToComment) return;
-              addCommentMutation.mutate();
+              addCommentMutation.mutate({
+                text: commentText.trim(),
+                attachView: attachViewToComment,
+              });
             }}
             className="space-y-1.5 pt-1 relative"
           >
