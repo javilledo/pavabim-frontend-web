@@ -3,6 +3,7 @@ import { fetchAuthenticatedBlobUrl } from '../../api/client';
 
 const MAX_IMAGE_CACHE_ENTRIES = 200;
 const authenticatedImageCache = new Map<string, string>();
+const inFlightImagePrefetches = new Map<string, Promise<void>>();
 
 function cacheImageBlobUrl(src: string, blobUrl: string): void {
   if (authenticatedImageCache.size >= MAX_IMAGE_CACHE_ENTRIES) {
@@ -14,6 +15,33 @@ function cacheImageBlobUrl(src: string, blobUrl: string): void {
     }
   }
   authenticatedImageCache.set(src, blobUrl);
+}
+
+export function prefetchAuthenticatedImage(
+  src: string | null | undefined,
+): Promise<void> {
+  if (!src || src.startsWith('data:') || src.startsWith('blob:')) {
+    return Promise.resolve();
+  }
+  if (authenticatedImageCache.has(src)) {
+    return Promise.resolve();
+  }
+  const existing = inFlightImagePrefetches.get(src);
+  if (existing) return existing;
+
+  const task = fetchAuthenticatedBlobUrl(src)
+    .then((blobUrl) => {
+      cacheImageBlobUrl(src, blobUrl);
+    })
+    .catch(() => {
+      // Ignore background prefetch errors; component will retry on mount
+    })
+    .finally(() => {
+      inFlightImagePrefetches.delete(src);
+    });
+
+  inFlightImagePrefetches.set(src, task);
+  return task;
 }
 
 interface AuthenticatedImageProps {

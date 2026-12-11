@@ -4,6 +4,7 @@ import { bcfService } from '../../api/bcf.service';
 import { getApiErrorMessage } from '../../api/client';
 import { useAuth } from '../../auth/AuthProvider';
 import { useProjectRole } from '../../hooks/useProjectRole';
+import { useViewerStore } from '../../store/useViewerStore';
 import type { ProjectMember } from '../../types/api.types';
 import type {
   BcfProjectExtensions,
@@ -528,83 +529,158 @@ export const TopicDetailPanel: React.FC<TopicDetailPanelProps> = ({
     );
   };
 
-  // --- Mutations ---
-  const createTopicMutation = useMutation({
-    mutationFn: async () => {
-      setErrorMsg(null);
-      let initialVpPayload: CreateViewpointPayload | null = null;
-      if (captureInitialViewpoint && isEngineReady) {
+  const [isCapturingBeforeCreate, setIsCapturingBeforeCreate] = useState(false);
+
+  const handleCreateTopicSubmit = async () => {
+    if (!title.trim() || isCapturingBeforeCreate) return;
+    setErrorMsg(null);
+
+    let initialVpPayload: CreateViewpointPayload | null = null;
+    if (captureInitialViewpoint && isEngineReady) {
+      setIsCapturingBeforeCreate(true);
+      try {
         initialVpPayload = await onRequestCaptureViewpoint(
           'Capturar punto de vista inicial del tópico',
         );
-        if (!initialVpPayload) {
-          throw new Error('__CANCELLED__');
+      } finally {
+        setIsCapturingBeforeCreate(false);
+      }
+      if (!initialVpPayload) {
+        return;
+      }
+    }
+
+    const payload: CreateTopicPayload = {
+      title: title.trim(),
+      topic_type: topicType,
+      topic_status: topicStatus,
+      ...(priority ? { priority } : {}),
+      ...(stage ? { stage } : {}),
+      ...(assignedTo ? { assigned_to: assignedTo } : {}),
+      ...(dueDate ? { due_date: dueDate } : {}),
+      ...(selectedLabels.length > 0 ? { labels: selectedLabels } : {}),
+      ...(description.trim() ? { description: description.trim() } : {}),
+    };
+
+    const tempGuid = `optimistic-topic-${Date.now()}`;
+    const optimisticVp: BcfViewpoint | null = initialVpPayload
+      ? {
+          guid: `optimistic-vp-${Date.now()}`,
+          snapshot: initialVpPayload.snapshot,
+          components: initialVpPayload.components,
+        }
+      : null;
+
+    const optimisticTopic: BcfTopic = {
+      guid: tempGuid,
+      server_assigned_id: 'Guardando...',
+      title: payload.title,
+      topic_type: payload.topic_type,
+      topic_status: payload.topic_status,
+      priority: payload.priority,
+      stage: payload.stage,
+      assigned_to: payload.assigned_to,
+      due_date: payload.due_date,
+      labels: payload.labels,
+      description: payload.description,
+      creation_date: new Date().toISOString(),
+      creation_author: user?.email || user?.displayName || 'Tú',
+      viewpoints: optimisticVp ? [optimisticVp] : [],
+      viewpoints_count: optimisticVp ? 1 : 0,
+      default_viewpoint_guid: optimisticVp?.guid ?? null,
+      comments: [],
+      comments_count: 0,
+    };
+
+    queryClient.setQueryData<BcfTopic[]>(['bcf-topics', projectId], (prev) =>
+      prev ? [optimisticTopic, ...prev] : [optimisticTopic],
+    );
+    queryClient.setQueryData<BcfTopic>(
+      ['bcf-topic', projectId, tempGuid],
+      optimisticTopic,
+    );
+
+    // Navigate immediately to the new topic detail view while saving in background
+    onTopicCreated(optimisticTopic);
+
+    void (async () => {
+      try {
+        const created = await bcfService.createTopic(projectId, payload);
+        let createdVp: BcfViewpoint | null = null;
+        if (initialVpPayload) {
+          try {
+            createdVp = await bcfService.createViewpoint(
+              projectId,
+              created.guid,
+              initialVpPayload,
+            );
+          } catch (vpErr) {
+            console.warn(
+              '[TopicDetailPanel] Topic created, but initial viewpoint failed:',
+              vpErr,
+            );
+            useViewerStore
+              .getState()
+              .setViewerToastError(
+                `El tópico ${created.server_assigned_id || ''} se creó, pero falló la captura inicial: ${getApiErrorMessage(vpErr)}`,
+              );
+          }
+        }
+
+        const enrichedCreated: BcfTopic = {
+          ...created,
+          viewpoints: createdVp ? [createdVp] : created.viewpoints ?? [],
+          viewpoints_count: createdVp ? 1 : created.viewpoints_count ?? 0,
+          default_viewpoint_guid:
+            createdVp?.guid ?? created.default_viewpoint_guid ?? null,
+          comments: created.comments ?? [],
+          comments_count: created.comments_count ?? 0,
+        };
+
+        queryClient.setQueryData<BcfTopic[]>(
+          ['bcf-topics', projectId],
+          (prev) =>
+            prev
+              ? prev.map((t) => (t.guid === tempGuid ? enrichedCreated : t))
+              : [enrichedCreated],
+        );
+        queryClient.setQueryData<BcfTopic>(
+          ['bcf-topic', projectId, created.guid],
+          enrichedCreated,
+        );
+        queryClient.removeQueries({
+          queryKey: ['bcf-topic', projectId, tempGuid],
+        });
+
+        const storeState = useViewerStore.getState();
+        if (storeState.activeBcfTopicId === tempGuid) {
+          storeState.setActiveBcfTopicId(created.guid);
+        }
+
+        queryClient.invalidateQueries({
+          queryKey: ['bcf-topics-pins', projectId],
+        });
+        queryClient.invalidateQueries({ queryKey: ['bcf-stats', projectId] });
+      } catch (err) {
+        queryClient.setQueryData<BcfTopic[]>(
+          ['bcf-topics', projectId],
+          (prev) => (prev ? prev.filter((t) => t.guid !== tempGuid) : prev),
+        );
+        queryClient.removeQueries({
+          queryKey: ['bcf-topic', projectId, tempGuid],
+        });
+
+        const msg = `No se pudo guardar el tópico "${payload.title}": ${getApiErrorMessage(err)}`;
+        useViewerStore.getState().setViewerToastError(msg);
+        window.alert(msg);
+
+        const storeState = useViewerStore.getState();
+        if (storeState.activeBcfTopicId === tempGuid) {
+          storeState.openCreateBcfTopic();
         }
       }
-
-      const payload: CreateTopicPayload = {
-        title: title.trim(),
-        topic_type: topicType,
-        topic_status: topicStatus,
-        ...(priority ? { priority } : {}),
-        ...(stage ? { stage } : {}),
-        ...(assignedTo ? { assigned_to: assignedTo } : {}),
-        ...(dueDate ? { due_date: dueDate } : {}),
-        ...(selectedLabels.length > 0 ? { labels: selectedLabels } : {}),
-        ...(description.trim() ? { description: description.trim() } : {}),
-      };
-
-      const created = await bcfService.createTopic(projectId, payload);
-      let createdVp: BcfViewpoint | null = null;
-      if (initialVpPayload) {
-        try {
-          createdVp = await bcfService.createViewpoint(
-            projectId,
-            created.guid,
-            initialVpPayload,
-          );
-        } catch (vpErr) {
-          console.warn(
-            '[TopicDetailPanel] Topic created, but initial viewpoint failed:',
-            vpErr,
-          );
-          window.alert(
-            `El tópico ${created.server_assigned_id || ''} se creó, pero falló al subir la captura inicial: ${getApiErrorMessage(vpErr)}`,
-          );
-        }
-      }
-      const enrichedCreated: BcfTopic = {
-        ...created,
-        viewpoints: createdVp ? [createdVp] : created.viewpoints ?? [],
-        viewpoints_count: createdVp ? 1 : created.viewpoints_count ?? 0,
-        default_viewpoint_guid:
-          createdVp?.guid ?? created.default_viewpoint_guid ?? null,
-        comments: created.comments ?? [],
-        comments_count: created.comments_count ?? 0,
-      };
-      return enrichedCreated;
-    },
-    onSuccess: (created) => {
-      queryClient.setQueryData<BcfTopic[]>(
-        ['bcf-topics', projectId],
-        (prev) =>
-          prev
-            ? [created, ...prev.filter((t) => t.guid !== created.guid)]
-            : [created],
-      );
-      queryClient.setQueryData<BcfTopic>(
-        ['bcf-topic', projectId, created.guid],
-        created,
-      );
-      queryClient.invalidateQueries({ queryKey: ['bcf-topics-pins', projectId] });
-      queryClient.invalidateQueries({ queryKey: ['bcf-stats', projectId] });
-      onTopicCreated(created);
-    },
-    onError: (err) => {
-      if (err instanceof Error && err.message === '__CANCELLED__') return;
-      setErrorMsg(getApiErrorMessage(err));
-    },
-  });
+    })();
+  };
 
   const updateMetadataMutation = useMutation({
     mutationFn: async () => {
@@ -1185,8 +1261,7 @@ export const TopicDetailPanel: React.FC<TopicDetailPanelProps> = ({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (!title.trim()) return;
-            createTopicMutation.mutate();
+            void handleCreateTopicSubmit();
           }}
           className="space-y-3"
         >
@@ -1213,11 +1288,11 @@ export const TopicDetailPanel: React.FC<TopicDetailPanelProps> = ({
 
           <button
             type="submit"
-            disabled={createTopicMutation.isPending || !title.trim()}
+            disabled={isCapturingBeforeCreate || !title.trim()}
             className="w-full rounded bg-pavasal-500 py-2 font-bold text-asphalt-950 hover:bg-pavasal-400 disabled:opacity-50 transition-colors"
           >
-            {createTopicMutation.isPending
-              ? 'Creando tópico...'
+            {isCapturingBeforeCreate
+              ? 'Capturando vista...'
               : 'Crear Tópico'}
           </button>
         </form>
